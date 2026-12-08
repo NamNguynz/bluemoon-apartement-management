@@ -1,0 +1,222 @@
+using BlueMoonApartementManagementConsole.BackEnd.Infrastructures.Persistences.DBContexts;
+using BlueMoonApartementManagementConsole.BackEnd.Infrastructures.Security;
+using BlueMoonApartementManagementConsole.BackEnd.Models;
+using BlueMoonApartementManagementConsole.BackEnd.Models.DTOs;
+using BlueMoonApartementManagementConsole.BackEnd.Models.Enities;
+using BlueMoonApartementManagementConsole.BackEnd.Repositories;
+using BlueMoonApartementManagementConsole.BackEnd.Services;
+using BlueMoonApartementManagementConsole.Components;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
+using System.Text.Json.Serialization;
+using System.Globalization;
+
+CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
+CultureInfo.DefaultThreadCurrentUICulture = CultureInfo.InvariantCulture;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddSingleton<IPasswordHasher<AppUserEntity>, PasswordHasher<AppUserEntity>>();
+// PBI-030: thiếu PII_ENC_KEY thì app dừng ngay khi khởi động (lúc tạo AppDbContext để chạy migration)
+builder.Services.AddSingleton<IPersonalDataEncryptor>(sp =>
+    new PersonalDataEncryptor(sp.GetRequiredService<IConfiguration>()[PersonalDataEncryptor.ConfigKey]));
+builder.Services.AddScoped<IAppUserRepo, AppUserRepo>();
+builder.Services.AddScoped<IApartmentProfileRepository, ApartmentProfileRepository>();
+builder.Services.AddScoped<IAuditRepository, AuditRepository>();
+builder.Services.AddScoped<IAuditService, AuditService>();
+// Khóa tạm khi nhập sai mật khẩu nhiều lần (đăng nhập và đổi mật khẩu, issue #69). Mặc định 5 lần, 15 phút;
+// chỉnh bằng mục cấu hình "Lockout", ví dụ biến môi trường Lockout__Minutes=1 khi dev test bằng tay
+builder.Services.AddOptions<LoginLockoutOptions>()
+    .Bind(builder.Configuration.GetSection(LoginLockoutOptions.Section))
+    .Validate(o => o.MaxFailedAttempts >= 1 && o.Minutes >= 1, "Lockout: MaxFailedAttempts và Minutes phải từ 1 trở lên.")
+    .ValidateOnStart();
+builder.Services.AddScoped<IAccountManagementService, AccountManagementService>();
+builder.Services.AddScoped<IAuthService, AuthService>();
+builder.Services.AddScoped<IBuildingService, BuildingService>();
+builder.Services.AddScoped<IApartmentProfileService, ApartmentProfileService>();
+builder.Services.AddScoped<IResidentListRepository, ResidentListRepository>();
+builder.Services.AddScoped<IResidentListService, ResidentListService>();
+builder.Services.AddScoped<IResidentChangeRepository, ResidentChangeRepository>();
+builder.Services.AddScoped<IResidentChangeService, ResidentChangeService>();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddScoped<IFeeItemRepository, FeeItemRepository>();
+builder.Services.AddScoped<IFeeItemService, FeeItemService>();
+builder.Services.AddScoped<IBillingPeriodRepository, BillingPeriodRepository>();
+builder.Services.AddScoped<IBillingPeriodService, BillingPeriodService>();
+builder.Services.AddScoped<IPaymentRepository, PaymentRepository>();
+builder.Services.AddSingleton<IPaymentProofStore, PaymentProofStore>();
+builder.Services.AddScoped<IPaymentService, PaymentService>();
+builder.Services.AddScoped<IDebtRepository, DebtRepository>();
+builder.Services.AddScoped<IDebtService, DebtService>();
+builder.Services.AddScoped<IDebtReportRepository, DebtReportRepository>();
+builder.Services.AddScoped<IIncomeReportRepository, IncomeReportRepository>();
+builder.Services.AddScoped<IDebtReportService, DebtReportService>();
+builder.Services.AddScoped<IIncomeReportService, IncomeReportService>();
+builder.Services.AddScoped<IReportExcelService, ReportExcelService>();
+
+builder.Services.AddDbContext<AppDbContext>(o =>
+    o.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
+
+builder.Services.AddControllers()
+    .AddJsonOptions(o => o.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+
+// Add services to the container.
+builder.Services.AddRazorComponents()
+    .AddInteractiveServerComponents();
+
+builder.Services.AddCascadingAuthenticationState();
+
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+        .AddCookie(o =>
+        {
+            o.LoginPath = "/login";
+            o.Cookie.HttpOnly = true;
+            o.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+            o.Cookie.SameSite = SameSiteMode.Strict;
+            o.ExpireTimeSpan = TimeSpan.FromMinutes(10); // NFR-008: 10 phút không tương tác
+            o.SlidingExpiration = true;
+            o.Events.OnRedirectToLogin = ctx =>
+            {
+                if (ctx.Request.Path.StartsWithSegments("/api"))
+                    ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                else
+                    ctx.Response.Redirect(ctx.RedirectUri);
+                return Task.CompletedTask;
+            };
+            o.Events.OnRedirectToAccessDenied = ctx =>
+            {
+                if (ctx.Request.Path.StartsWithSegments("/api"))
+                    ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+                else
+                    ctx.Response.Redirect("/403");
+                return Task.CompletedTask;
+            };
+            o.Events.OnValidatePrincipal = async ctx =>
+            {
+                var users = ctx.HttpContext.RequestServices.GetRequiredService<IAppUserRepo>();
+
+                var userId = ctx.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+                var user = int.TryParse(userId, out var id) ? await users.GetByIdAsync(id, ctx.HttpContext.RequestAborted) : null;
+
+                // Bị vô hiệu hóa, bị xóa, chưa được duyệt, hoặc mật khẩu đã đổi/được cấp lại sau khi phiên này đăng nhập
+                // (SecurityStamp khác, lỗi G2): đăng xuất ngay. Cookie cũ không có claim này cũng bị đăng xuất.
+                if (user is null || !user.IsActive || user.Status != UserStatus.Approved
+                    || ctx.Principal?.FindFirstValue(AppClaimTypes.SecurityStamp) != user.SecurityStamp)
+                {
+                    ctx.RejectPrincipal();
+                    await ctx.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                    return;
+                }
+
+                // Vai trò active lấy từ claim của phiên; nếu vai trò đó không còn được cấp thì quay về vai trò mạnh nhất.
+                // Danh sách available_roles luôn đọc từ DB nên cấp/xóa quyền có hiệu lực ở request kế tiếp.
+                var available = user.RoleList;
+                var active = Enum.TryParse<UserRole>(ctx.Principal?.FindFirstValue("active_role"), out var requested)
+                             && available.Contains(requested)
+                    ? requested
+                    : AppUserEntity.StrongestRole(available);
+
+                var claims = ctx.Principal!.Claims
+                    .Where(c => c.Type is not (ClaimTypes.Role or "must_change_password" or "active_role" or "available_roles"))
+                    .ToList();
+                claims.Add(new Claim(ClaimTypes.Role, active.ToString()));
+                claims.Add(new Claim("active_role", active.ToString()));
+                claims.Add(new Claim("available_roles", string.Join(",", available)));
+                claims.Add(new Claim("must_change_password", user.MustChangePassword ? "1" : "0"));
+
+                ctx.ReplacePrincipal(new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)));
+            };
+        });
+
+builder.Services.AddAuthorization(o =>
+{
+    o.AddPolicy("QuanTriHeThong", p => p.RequireRole(UserRole.BQT.ToString()));
+    o.AddPolicy("TaiChinh", p => p.RequireRole(UserRole.BQT.ToString(), UserRole.KE_TOAN.ToString()));
+    o.AddPolicy("CuDan", p => p.RequireRole(UserRole.CU_DAN.ToString()));
+});
+
+var app = builder.Build();
+app.UseStaticFiles();
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseAntiforgery();
+app.MapControllers();
+
+app.Use(async (ctx, next) =>
+{
+    var mustChange = ctx.User.FindFirst("must_change_password")?.Value == "1";
+    var path = ctx.Request.Path.Value ?? string.Empty;
+
+    var allowed = Path.HasExtension(path)
+               || path.StartsWith("/ho-so", StringComparison.OrdinalIgnoreCase)
+               || path.StartsWith("/api/ho-so", StringComparison.OrdinalIgnoreCase)
+               || path.StartsWith("/logout", StringComparison.OrdinalIgnoreCase)
+               || path.StartsWith("/login", StringComparison.OrdinalIgnoreCase)
+               || path.StartsWith("/403", StringComparison.OrdinalIgnoreCase)
+               || path.StartsWith("/_", StringComparison.OrdinalIgnoreCase);
+
+    if (mustChange && !allowed)
+    {
+        if (path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase))
+        {
+            ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+            await ctx.Response.WriteAsJsonAsync(new ApiError("PASSWORD_CHANGE_REQUIRED", "Vui lòng đổi mật khẩu tạm trước khi tiếp tục."));
+            return;
+        }
+
+        ctx.Response.Redirect("/ho-so");
+        return;
+    }
+
+    await next();
+});
+
+// Configure the HTTP request pipeline.
+if (!app.Environment.IsDevelopment())
+{
+    app.UseExceptionHandler("/Error", createScopeForErrors: true);
+    // The default HSTS value is 30 days. You may want to change this for production scenarios, see https://aka.ms/aspnetcore-hsts.
+    app.UseHsts();
+}
+app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
+app.UseHttpsRedirection();
+
+app.MapStaticAssets();
+app.MapRazorComponents<App>()
+    .AddInteractiveServerRenderMode();
+
+app.MapPost("/logout", async (HttpContext ctx, IAuditService audit) =>
+{
+    var username = ctx.User.Identity?.Name ?? "unknown";
+    int? userId = int.TryParse(ctx.User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : null;
+    await audit.LogAsync(AuditAction.Logout, username, userId, userId?.ToString());
+    await ctx.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+    return Results.Redirect("/login");
+}).RequireAuthorization();
+
+using (var scope = app.Services.CreateScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    var hasher = scope.ServiceProvider.GetRequiredService<IPasswordHasher<AppUserEntity>>();
+
+    await db.Database.MigrateAsync();
+
+    // PBI-030: mã hóa dữ liệu nhân khẩu còn lưu bản rõ từ trước, để máy dev không phải xóa database
+    var encryptedRows = await PersonalDataBackfill.EncryptLegacyRowsAsync(db);
+    if (encryptedRows > 0)
+        app.Logger.LogInformation("Đã mã hóa dữ liệu cá nhân của {Count} nhân khẩu còn lưu bản rõ.", encryptedRows);
+
+    if (!await db.Users.AnyAsync(u => u.Role == UserRole.BQT))
+    {
+        // Thiếu ADMIN_INIT_PWD, hoặc không dài 8 – 100 ký tự (issue #67), thì app dừng và báo lỗi cấu hình
+        var admin = AdminSeeder.CreateInitialAdmin(app.Configuration["ADMIN_INIT_PWD"], hasher);
+        admin.AddRole(UserRole.BQT);
+        db.Users.Add(admin);
+        await db.SaveChangesAsync();
+    }
+}
+
+
+app.Run();

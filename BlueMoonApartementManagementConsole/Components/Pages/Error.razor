@@ -1,0 +1,28 @@
+﻿@page "/Error"
+@layout MainLayout
+@using System.Diagnostics
+
+<PageTitle>Lỗi hệ thống - Bluemoon</PageTitle>
+
+<header class="auth-header">
+    <h1>Đã xảy ra lỗi</h1>
+    <p class="auth-subtitle">Hệ thống gặp lỗi khi xử lý yêu cầu. Vui lòng thử lại sau.</p>
+</header>
+
+@if (ShowRequestId)
+{
+    <p class="auth-subtitle">
+        Nếu lỗi lặp lại, gửi mã này cho Ban quản trị: <code>@RequestId</code>
+    </p>
+}
+
+@code{
+    [CascadingParameter]
+    private HttpContext? HttpContext { get; set; }
+
+    private string? RequestId { get; set; }
+    private bool ShowRequestId => !string.IsNullOrEmpty(RequestId);
+
+    protected override void OnInitialized() =>
+        RequestId = Activity.Current?.Id ?? HttpContext?.TraceIdentifier;
+}

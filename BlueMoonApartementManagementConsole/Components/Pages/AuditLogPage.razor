@@ -1,0 +1,76 @@
+﻿@page "/quan-tri/nhat-ky"
+@attribute [Authorize(Policy = "QuanTriHeThong")]
+@layout BlueMoonApartementManagementConsole.Components.Layout.DashboardLayout
+
+@using Microsoft.AspNetCore.Authorization
+@using BlueMoonApartementManagementConsole.BackEnd.Models
+
+<PageTitle>Nhật ký - Bluemoon</PageTitle>
+
+<section class="page">
+    <div class="page-head">
+        <h1>Nhật ký thao tác</h1>
+        <p class="muted">Ghi nhận các thao tác quan trọng: tài khoản, hồ sơ căn hộ và hộ khẩu, khoản thu và đơn giá. Nhật ký chỉ đọc, không thể sửa hoặc xóa.</p>
+    </div>
+
+    <form id="auditFilter" class="filter-bar">
+        <label>
+            Từ ngày
+            <input type="date" name="from" />
+        </label>
+        <label>
+            Đến ngày
+            <input type="date" name="to" />
+        </label>
+        <label>
+            Hành động
+            @* Nhãn lấy từ AuditActionLabels; audit-log.js cũng đọc nhãn từ chính các option này *@
+            <select name="action">
+                <option value="">Tất cả</option>
+                @foreach (var (action, label) in AuditActionLabels.All)
+                {
+                    <option value="@action">@label</option>
+                }
+            </select>
+        </label>
+        <label>
+            Tài khoản
+            <input type="text" name="username" maxlength="50" />
+        </label>
+        <div class="filter-actions">
+            <button type="submit" class="btn-approve">Lọc</button>
+            <button type="button" id="auditReset" class="btn-link">Xóa lọc</button>
+        </div>
+    </form>
+
+    <div id="auditAlert" class="alert" role="alert" hidden></div>
+
+    <div id="auditLoading" class="empty-state">Đang tải nhật ký...</div>
+
+    <div id="auditEmpty" class="empty-state" hidden>Không có nhật ký phù hợp.</div>
+
+    <div id="auditTable" class="table-wrap" hidden>
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Thời gian</th>
+                    <th>Tài khoản</th>
+                    <th>Hành động</th>
+                    <th>Đối tượng</th>
+                    <th>Chi tiết</th>
+                </tr>
+            </thead>
+            <tbody id="auditBody"></tbody>
+        </table>
+    </div>
+
+    <nav id="auditPager" class="pager" hidden>
+        <label class="page-size">Hiển thị
+            <select id="auditPageSize" aria-label="Số bản ghi mỗi trang">
+                <option value="5">5</option><option value="10">10</option><option value="15">15</option><option value="20" selected>20</option>
+            </select> bản ghi/trang</label>
+        <button type="button" id="auditPrev" class="btn-link">← Trước</button>
+        <span id="auditPageInfo"></span>
+        <button type="button" id="auditNext" class="btn-link">Sau →</button>
+    </nav>
+</section>

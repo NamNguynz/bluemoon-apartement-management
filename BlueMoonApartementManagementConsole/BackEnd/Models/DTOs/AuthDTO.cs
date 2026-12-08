@@ -1,0 +1,37 @@
+﻿using BlueMoonApartementManagementConsole.BackEnd.Models.Enities;
+
+namespace BlueMoonApartementManagementConsole.BackEnd.Models.DTOs
+{
+    // Role trên LoginRequest chỉ còn để tương thích mã cũ; đăng nhập không kiểm tra tư cách,
+    // vai trò hiển thị lấy theo danh sách vai trò của tài khoản (mạnh nhất trước).
+    public record LoginRequest(string Username, string Password, UserRole? Role = null);
+    public record LoginResponse(string Username, string FullName, string Role);
+    // Đăng ký tự phục vụ luôn tạo tài khoản Cư dân; các vai trò khác do BQT cấp sau.
+    public record RegisterRequest(string Username, string Password, string FullName, UserRole? Role = null);
+    public record PendingUserDto(
+        int Id, string Username, string FullName, string Role, DateTimeOffset CreatedAt,
+        IReadOnlyList<string>? Roles = null);
+    public record ApiError(string Code, string Message);
+    public enum ManageStatus { Success, NotFound, Forbidden, Self, Conflict, Invalid, Locked }
+    public record ManageResult(
+        ManageStatus Status,
+        string? TempPassword = null,   // chỉ có khi tạo hoặc cấp lại mật khẩu; hiển thị một lần
+        int? Id = null,
+        string? Message = null);
+    // Tạo tài khoản chỉ cho phép Cư dân; Role giữ lại để tương thích payload cũ nhưng bị bỏ qua.
+    public record CreateAccountRequest(string Username, string FullName, UserRole? Role = null);
+    public record ChangePasswordRequest(string CurrentPassword, string NewPassword);
+    public record GrantRoleRequest(UserRole Role);
+    public record SwitchRoleRequest(UserRole Role);
+    public record AccountDto(
+        int Id,
+        string Username,
+        string FullName,
+        string Role,
+        string Status,
+        bool IsActive,
+        int? GrantedById,
+        DateTimeOffset? LockedUntil,
+        bool CanManage,   // để UI ẩn/hiện nút thao tác
+        IReadOnlyList<string>? Roles = null);
+}
